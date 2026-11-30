@@ -181,7 +181,7 @@ async function main() {
 
   // [6] diagnostics
   console.log('[6] Diagnostics');
-  ok(await admin.triggerSync(), 'triggerSync');
+  ok((await admin.getTenantStorage()).measuredAt > 0, 'getTenantStorage');
 
   // [7] typed exceptions
   console.log('[7] Typed exceptions');
