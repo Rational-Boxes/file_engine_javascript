@@ -161,7 +161,7 @@ the live version's metadata.
 `system_admin`.
 
 ### Administrative
-`getStorageUsage()` → `StorageUsage | null`, `triggerSync()` → `boolean`.
+`getStorageUsage()` → `StorageUsage | null` (the node's cache disk, shared by every tenant), `getTenantStorage()` → `TenantStorage` (the tenant's own content: `active`, `deleted`, `renditions`). `triggerSync()` was removed: the server never acted on it.
 
 ---
 

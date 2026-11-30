@@ -65,7 +65,27 @@ service FileService {
     rpc StreamFileDownload(GetFileRequest) returns (stream GetFileResponse);
 
     // Administrative operations
+    // Host-level: the cache disk of the node, shared by every tenant. For
+    // operators; a tenant's own figures are GetTenantStorage.
     rpc GetStorageUsage(StorageUsageRequest) returns (StorageUsageResponse);
+    // The calling tenant's own stored content, by class (F4).
+    rpc GetTenantStorage(TenantStorageRequest) returns (TenantStorageResponse);
+
+    // Tenant lifecycle state, from the global `tenants` registry.
+    // PROPOSAL_system_administration_application.md §3.4c.
+    //
+    // THIS IS THE DOORS' LOGIN CHECK. Only `live` admits a user; every other
+    // state refuses, including `provisioning` (a half-built tenant must not be
+    // reachable) and `decommissioned` (the row outlives the data so the name
+    // cannot be silently reused, and must not become a way back in).
+    //
+    // A read rather than a per-door database connection, deliberately: the state
+    // has ONE authoritative home and one read path. A door with its own libpq
+    // route into the core's global schema would be a second reader of
+    // core-owned state, and an LDAP copy would be a second WRITER — a tenant
+    // suspended in one place and live in the other, reachable through whichever
+    // door read the stale copy, failing silently.
+    rpc GetTenantState(TenantStateRequest) returns (TenantStateResponse);
     rpc PurgeOldVersions(PurgeOldVersionsRequest) returns (PurgeOldVersionsResponse);
 
     // Erasure ("true delete") — PROPOSAL_accountability_record.md §5.4.
@@ -89,6 +109,10 @@ service FileService {
     rpc AcknowledgeErasure(AcknowledgeErasureRequest) returns (AcknowledgeErasureResponse);
     // What an auditor is shown: participants, timestamps, outcome.
     rpc GetErasureStatus(GetErasureStatusRequest) returns (GetErasureStatusResponse);
+    // RETIRED (F3): always UNIMPLEMENTED. The object-store sync loop runs on its
+    // own for every tenant; a per-tenant trigger would let any tenant cause
+    // bucket scans for all of them. Kept in the contract so old clients get a
+    // clear status rather than an unknown-method error.
     rpc TriggerSync(TriggerSyncRequest) returns (TriggerSyncResponse);
 
     // The accountability pull surface (PROPOSAL_accountability_record.md §4.3).
@@ -765,6 +789,34 @@ message ListClaimsResponse {
 }
 
 // Administrative operations
+message TenantStateRequest {
+    string tenant = 1;
+    AuthenticationContext auth = 2;
+}
+
+message TenantStateResponse {
+    bool success = 1;
+    string error = 2;
+
+    // The state as recorded. Empty when the tenant is not in the registry.
+    string state = 3;
+    // When it entered that state, who put it there, and why. For the refusal
+    // message and for the administrative console; never for authorization.
+    string state_since = 4;
+    string state_by = 5;
+    string state_note = 6;
+
+    // The core's OWN verdict, so a door is not the only thing that knows the
+    // rule. A door still applies its own policy — shared, header-only — and the
+    // two agreeing is the point: if they ever disagree, the door refuses,
+    // because `admits` here is advisory and the door's check is the gate.
+    bool admits = 7;
+    // False when the tenant has no registry row at all. Distinct from
+    // `admits=false`, because "no such tenant" and "suspended" need different
+    // operator responses and a door that conflates them tells the wrong story.
+    bool found = 8;
+}
+
 message StorageUsageRequest {
     AuthenticationContext auth = 1;     // Authentication information
     string tenant = 2;                  // Optional tenant-specific usage
@@ -777,6 +829,28 @@ message StorageUsageResponse {
     int64 used_space = 4;               // Used space in bytes
     int64 available_space = 5;          // Available space in bytes
     double usage_percentage = 6;        // Usage percentage
+}
+
+message TenantStorageRequest {
+    AuthenticationContext auth = 1;
+    string tenant = 2;                  // Empty, or the caller's own tenant
+}
+
+// One class of stored content. Logical bytes: the size of every version, before
+// compression or encryption, the same measure the usage accounting bills.
+message TenantStorageClass {
+    int64 bytes = 1;
+    int64 files = 2;
+    int64 versions = 3;
+}
+
+message TenantStorageResponse {
+    bool success = 1;
+    string error = 2;
+    TenantStorageClass active = 3;      // Live files
+    TenantStorageClass deleted = 4;     // In the bin (restorable)
+    TenantStorageClass renditions = 5;  // Previews, markup and other derived files
+    int64 measured_at = 6;              // Unix seconds; figures are cached ~5 min
 }
 
 message PurgeOldVersionsRequest {

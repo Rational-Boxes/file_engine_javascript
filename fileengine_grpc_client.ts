@@ -166,6 +166,22 @@ export interface RangeResult {
   info: RangeInfo;
 }
 
+/** One class of stored content: logical bytes of every version, files, versions. */
+export interface StorageClass {
+  bytes: number;
+  files: number;
+  versions: number;
+}
+
+/** The calling tenant's own stored content (F4). */
+export interface TenantStorage {
+  active: StorageClass;
+  deleted: StorageClass;     // in the bin
+  renditions: StorageClass;  // previews, markup and other derived files
+  measuredAt: number;        // Unix seconds; the server caches for ~5 minutes
+}
+
+/** The node's cache disk: host-level and shared by every tenant. */
 export interface StorageUsage {
   totalSpace: number;
   usedSpace: number;
@@ -1070,13 +1086,28 @@ export class FileEngineClient {
     };
   }
 
-  async triggerSync(): Promise<boolean> {
+  /**
+   * The caller's own tenant, by class (F4). triggerSync() was removed with
+   * this: the server never acted on it, and object-store sync runs on its own.
+   */
+  async getTenantStorage(): Promise<TenantStorage> {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let r: any;
-    try { r = await this.call('TriggerSync', { tenant: this.tenant, auth: this.auth() }); }
-    catch (e) { raiseRpc(e as grpc.ServiceError, 'triggerSync'); }
-    checkResponse(r, 'triggerSync');
-    return true;
+    try { r = await this.call('GetTenantStorage', { auth: this.auth(), tenant: this.tenant }); }
+    catch (e) { raiseRpc(e as grpc.ServiceError, 'getTenantStorage'); }
+    checkResponse(r, 'getTenantStorage');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const cls = (c: any): StorageClass => ({
+      bytes: Number(c?.bytes) || 0,
+      files: Number(c?.files) || 0,
+      versions: Number(c?.versions) || 0,
+    });
+    return {
+      active: cls(r.active),
+      deleted: cls(r.deleted),
+      renditions: cls(r.renditions),
+      measuredAt: Number(r.measured_at) || 0,
+    };
   }
 }
 
