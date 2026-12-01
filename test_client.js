@@ -31,6 +31,9 @@ async function main() {
   const admin = new FileEngineClient({
     serverAddress: SERVER, userName: 'admin_user',
     userRoles: ['system_admin'], tenant: 'default',
+    // The core's own surface, its role table included ([5]); role reads from
+    // the directory are covered by test_directory.js.
+    directory: false,
   });
 
   const suf = `${Date.now()}`;

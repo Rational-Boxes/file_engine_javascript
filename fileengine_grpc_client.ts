@@ -21,6 +21,7 @@ import * as protoLoader from '@grpc/proto-loader';
 import * as path from 'path';
 import * as fs from 'fs';
 import { raiseRpc, checkResponse, NotFoundError, InvalidRequestError } from './errors';
+import { Directory } from './directory';
 
 export const ROOT_UID = '';
 export const ZERO_UID = '00000000-0000-0000-0000-000000000000';
@@ -37,6 +38,9 @@ export {
   InvalidRequestError,
   OperationError,
 } from './errors';
+export {
+  Directory, DirectoryOptions, effectiveRoles, groupForRole, isPersonDn, isReservedRole,
+} from './directory';
 
 // ----------------------------- typed models ------------------------------ //
 export type FileTypeName = 'REGULAR_FILE' | 'DIRECTORY' | 'SYMLINK';
@@ -195,6 +199,11 @@ export interface ClientOptions {
   userRoles?: string[];
   tenant?: string;
   userClaims?: string[] | { [key: string]: string };
+  /** Where role membership is read (getRolesForUser, getUsersForRole,
+   *  getAllRoles). Omitted: the directory named by FILEENGINE_LDAP_ENDPOINT,
+   *  if any. `false`: the core's own role table, which does not hold the
+   *  directory's membership and so is normally empty. */
+  directory?: Directory | false | null;
 }
 
 const PERM_LETTERS: { [k: string]: PermissionName } = {
@@ -325,6 +334,10 @@ export class FileEngineClient {
   private roles: string[];
   private tenant: string;
   private claims: { [key: string]: string };
+  /** Role membership source; null = the core's table. */
+  readonly directory: Directory | null;
+  private readonly coreRolesExplicit: boolean;
+  private warnedCoreRoles = false;
 
   constructor(options: ClientOptions | string = {}) {
     const opts: ClientOptions = typeof options === 'string' ? { serverAddress: options } : options;
@@ -337,6 +350,9 @@ export class FileEngineClient {
     } else if (opts.userClaims) {
       this.claims = { ...opts.userClaims };
     }
+    this.coreRolesExplicit = opts.directory === false;
+    this.directory = opts.directory === false ? null
+      : (opts.directory ?? Directory.fromEnv());
     this.serviceToken = readServiceToken();
     this.client = new proto.FileService(
       opts.serverAddress || 'localhost:50051',
@@ -1044,7 +1060,26 @@ export class FileEngineClient {
     return true;
   }
 
+  // Role READS come from the directory, which holds membership; the core's
+  // role table does not (roles travel on each request), so asking it who is
+  // in a role answered "nobody". Without a directory they fall back to the
+  // core, with a warning, as before.
+  private roleTenant(): string { return this.tenant || 'default'; }
+
+  private warnCoreRoles(operation: string): void {
+    if (this.coreRolesExplicit || this.warnedCoreRoles) return;
+    this.warnedCoreRoles = true;
+    console.warn(`${operation}: no directory configured (FILEENGINE_LDAP_ENDPOINT); reading the `
+      + 'core\'s role table, which does not hold the directory\'s membership');
+  }
+
+  /** The roles `targetUser` (a uid or an email) holds in this tenant, as
+   *  sign-in gives them: reserved group names dropped, tenant_admin /
+   *  erasure_admin derived from administrators / erasure_admins. [] for
+   *  someone who is not a member. */
   async getRolesForUser(targetUser: string): Promise<string[]> {
+    if (this.directory) return this.directory.rolesForUser(targetUser, this.roleTenant());
+    this.warnCoreRoles('getRolesForUser');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let r: any;
     try { r = await this.call('GetRolesForUser', { user: targetUser, auth: this.auth() }); }
@@ -1053,7 +1088,13 @@ export class FileEngineClient {
     return r.roles || [];
   }
 
-  async getUsersForRole(role: string): Promise<string[]> {
+  /** The uids of the people in `role` in this tenant, sorted, at most
+   *  `limit` (1..1000). tenant_admin / erasure_admin list the groups they
+   *  come from; other reserved names list nobody. Service accounts and the
+   *  group's placeholder entry are left out. */
+  async getUsersForRole(role: string, limit = 500): Promise<string[]> {
+    if (this.directory) return (await this.directory.usersForRole(role, this.roleTenant(), limit)).users;
+    this.warnCoreRoles('getUsersForRole');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let r: any;
     try { r = await this.call('GetUsersForRole', { role, auth: this.auth() }); }
@@ -1062,7 +1103,10 @@ export class FileEngineClient {
     return r.users || [];
   }
 
+  /** Every role defined in this tenant (reserved names left out), sorted. */
   async getAllRoles(): Promise<string[]> {
+    if (this.directory) return this.directory.allRoles(this.roleTenant());
+    this.warnCoreRoles('getAllRoles');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let r: any;
     try { r = await this.call('GetAllRoles', { auth: this.auth() }); }
