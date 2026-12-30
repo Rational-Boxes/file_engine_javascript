@@ -217,8 +217,12 @@ function coercePermission(p: PermissionName | string): string {
   return p.toUpperCase();
 }
 
-function coerceEffect(e: AclEffectName | string): string {
-  return String(e).toUpperCase() === 'DENY' ? 'DENY' : 'ALLOW';
+function coerceEffect(e: AclEffectName | string, operation = 'coerceEffect', uid?: string): string {
+  const key = String(e).trim().toUpperCase();
+  if (key === 'DENY' || key === 'ALLOW') return key;
+  // Never default: a typo for 'deny' must not become an ALLOW.
+  throw new InvalidRequestError(`effect must be 'allow' or 'deny', got ${JSON.stringify(String(e))}`,
+    { operation, uid });
 }
 
 /** Convert a server epoch-seconds value to a Date, tolerating the
@@ -293,11 +297,12 @@ export const MAX_WIRE_CHUNK = 4 * 1024 * 1024;
  * server about a boundary case.
  */
 function validateRange(offset: number, length: number, operation: string, uid?: string): void {
-  if (!Number.isInteger(offset) || offset < 0) {
-    throw new InvalidRequestError(`offset must be an integer >= 0, got ${offset}`, { operation, uid });
+  // isSafeInteger: past 2**53 a Number no longer names one exact int64 offset.
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw new InvalidRequestError(`offset must be a safe integer >= 0, got ${offset}`, { operation, uid });
   }
-  if (!Number.isInteger(length) || length < 0) {
-    throw new InvalidRequestError(`length must be an integer >= 0 (0 means to the end), got ${length}`, { operation, uid });
+  if (!Number.isSafeInteger(length) || length < 0) {
+    throw new InvalidRequestError(`length must be a safe integer >= 0 (0 means to the end), got ${length}`, { operation, uid });
   }
 }
 
@@ -518,7 +523,13 @@ export class FileEngineClient {
     chunks: AsyncIterable<Buffer | Uint8Array | string> | Iterable<Buffer | Uint8Array | string>,
     chunkSize: number = MAX_WIRE_CHUNK,
   ): Promise<number> {
-    const limit = Math.max(1, chunkSize);
+    // NaN would make the split loop send an empty slice (an EMPTY version) and
+    // Infinity would send one unbounded message: refuse both before any RPC.
+    if (typeof chunkSize !== 'number' || !Number.isFinite(chunkSize)) {
+      throw new InvalidRequestError(`chunkSize must be a finite number, got ${chunkSize}`,
+        { operation: 'putStream', uid });
+    }
+    const limit = Math.max(1, Math.floor(chunkSize));
     const auth = this.auth();
 
     return new Promise<number>((resolve, reject) => {
@@ -996,12 +1007,13 @@ export class FileEngineClient {
   }
 
   async grantPermission(resourceUid: string, principal: string, permission: PermissionName | string, effect: AclEffectName | string = 'ALLOW'): Promise<boolean> {
+    const eff = coerceEffect(effect, 'grantPermission', resourceUid);   // before the RPC try: never re-wrapped
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let r: any;
     try {
       r = await this.call('GrantPermission', {
         resource_uid: resourceUid, principal,
-        permission: coercePermission(permission), effect: coerceEffect(effect),
+        permission: coercePermission(permission), effect: eff,
         auth: this.auth(),
       });
     } catch (e) { raiseRpc(e as grpc.ServiceError, 'grantPermission', resourceUid); }
@@ -1010,12 +1022,13 @@ export class FileEngineClient {
   }
 
   async revokePermission(resourceUid: string, principal: string, permission: PermissionName | string, effect: AclEffectName | string = 'ALLOW'): Promise<boolean> {
+    const eff = coerceEffect(effect, 'revokePermission', resourceUid);   // before the RPC try: never re-wrapped
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let r: any;
     try {
       r = await this.call('RevokePermission', {
         resource_uid: resourceUid, principal,
-        permission: coercePermission(permission), effect: coerceEffect(effect),
+        permission: coercePermission(permission), effect: eff,
         auth: this.auth(),
       });
     } catch (e) { raiseRpc(e as grpc.ServiceError, 'revokePermission', resourceUid); }

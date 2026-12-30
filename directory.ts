@@ -94,8 +94,12 @@ export function escapeFilter(v: string): string {
 /** RFC 4514 escaping of an attribute value placed in a DN. */
 export function escapeRdn(v: string): string {
   let s = String(v).replace(/[\\,+"<>;=]/g, (c) => '\\' + c).replace(/\0/g, '\\00');
-  if (s.startsWith('#') || s.startsWith(' ')) s = '\\' + s;
-  if (s.endsWith(' ') && s.length > 1) s = s.slice(0, -1) + '\\ ';
+  // Decide both ends on the unescaped value: escaping the lead first made a
+  // lone ' ' look like it also had an unescaped trailing space.
+  const lead = s.startsWith('#') || s.startsWith(' ');
+  const trail = s.endsWith(' ') && s.length > 1;
+  if (trail) s = s.slice(0, -1) + '\\ ';
+  if (lead) s = '\\' + s;
   return s;
 }
 
@@ -244,7 +248,6 @@ export class Directory {
       const uids = new Set<string>();
       let truncated = false;
       for (const dn of dns) {
-        if (uids.size >= cap) { truncated = true; break; }
         let found: { searchEntries: LdapEntry[] };
         try {
           found = await c.search(dn, { scope: 'base', filter: '(objectClass=*)', attributes: ['uid'] });
@@ -253,7 +256,10 @@ export class Directory {
           throw e;
         }
         const uid = found.searchEntries[0] ? values(found.searchEntries[0], 'uid')[0] : '';
-        if (uid) uids.add(uid);
+        if (!uid || uids.has(uid)) continue;
+        // Cut short only when a real person is left out, not a dangling member.
+        if (uids.size >= cap) { truncated = true; break; }
+        uids.add(uid);
       }
       return { users: [...uids].sort(), truncated };
     }, none);

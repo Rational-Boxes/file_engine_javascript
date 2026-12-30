@@ -49,11 +49,10 @@ function parseRdnValue(s) {
   return out;
 }
 
-test('fuzz: escapeRdn output parses back to the input (single-space input excluded, see unit test)', () => {
+test('fuzz: escapeRdn output parses back to the input', () => {
   const r = rng('escapeRdn');
   for (let i = 0; i < ITERATIONS; i++) {
-    let v = hostile(r);
-    if (v === ' ') v = 'x ';            // the known escapeRdn(' ') bug is pinned in unit.test.js
+    const v = r.random() < 0.05 ? r.pick([' ', '  ', '#', ' # ']) : hostile(r);
     const out = escapeRdn(v);
     const ctx = where(i, 'escapeRdn', v);
     assert.doesNotThrow(() => parseRdnValue(out), ctx);
@@ -141,9 +140,8 @@ test('fuzz: out-of-range offsets/lengths are refused before any RPC', async () =
     const length = r.pick(pool);
     const { c, recorded } = downloadClient();
     // null/undefined mean "the default" (`range.offset ?? 0`). Integers past
-    // MAX_SAFE_INTEGER are ACCEPTED today; that gap is pinned in unit.test.js.
-    if ([offset, length].some((v) => typeof v === 'number' && Number.isInteger(v) && v > Number.MAX_SAFE_INTEGER)) continue;
-    const valid = (v) => v == null || (Number.isInteger(v) && v >= 0);
+    // MAX_SAFE_INTEGER are refused: a Number there no longer names one int64.
+    const valid = (v) => v == null || (Number.isSafeInteger(v) && v >= 0);
     const ctx = where(i, 'range', { offset: String(offset), length: String(length) });
     const run = r.pick([
       () => c.get('f', 0, { offset, length }),
@@ -173,7 +171,7 @@ test('fuzz: putStream messages are bounded and reassemble exactly', async () => 
       if (k < 0.45) return new Uint8Array(r.int(1, 50)).map(() => r.int(0, 255));
       return Buffer.from(Array.from({ length: r.pick([1, 7, 64, 3000]) }, () => r.int(0, 255)));
     });
-    const size = r.pick([1, 2, 3, 7, 64, 4096, 0, -1, -(2 ** 53), 2 ** 53, 1.5]);
+    const size = r.pick([1, 2, 3, 7, 64, 4096, 0, -1, -(2 ** 53), 2 ** 53, 1.5, NaN, Infinity, -Infinity]);
     const messages = [];
     const c = Object.create(FileEngineClient.prototype);
     c.client = { StreamFileUpload: (_md, cb) => ({ write: (m) => { messages.push(m); return true; },
@@ -182,8 +180,13 @@ test('fuzz: putStream messages are bounded and reassemble exactly', async () => 
     c.serviceMetadata = () => undefined;
     const useAsync = r.random() < 0.5;
     const source = useAsync ? (async function* () { yield* chunks; })() : chunks;
+    if (!Number.isFinite(size)) {
+      await assert.rejects(() => c.putStream('f1', source, size), InvalidRequestError, where(i, 'putStream', size));
+      assert.strictEqual(messages.length, 0, where(i, 'putStream', size));
+      continue;
+    }
     await c.putStream('f1', source, size);
-    const limit = Math.max(1, size);
+    const limit = Math.max(1, Math.floor(size));
     const expected = Buffer.concat(chunks.filter((x) => x != null).map((x) => Buffer.from(x)));
     const ctx = where(i, 'putStream', { sizes: chunks.map((x) => (x == null ? null : x.length)), size });
     assert.ok(messages.length >= 1, ctx);
@@ -191,5 +194,29 @@ test('fuzz: putStream messages are bounded and reassemble exactly', async () => 
     assert.ok(messages.slice(1).every((m) => m.uid === undefined), ctx);
     assert.ok(messages.every((m) => !m.data || m.data.length <= Math.ceil(limit)), ctx);
     assert.ok(Buffer.concat(messages.map((m) => m.data || Buffer.alloc(0))).equals(expected), ctx);
+  }
+});
+
+test('fuzz: an ACL effect other than allow/deny is refused, never sent as ALLOW', async () => {
+  const r = rng('effect');
+  for (let i = 0; i < ITERATIONS; i++) {
+    const sent = [];
+    const c = Object.create(FileEngineClient.prototype);
+    c.client = { GrantPermission(req, _md, cb) { sent.push(req); cb(null, { success: true }); } };
+    c.auth = () => ({ user: 'u', roles: [], tenant: 't', claims: {} });
+    c.serviceMetadata = () => undefined;
+    const base = r.pick(['allow', 'deny', null]);
+    const v = base === null ? hostile(r)
+      : r.pick(['', ' ', '\t', '\n ']) + [...base].map((ch) => (r.random() < 0.5 ? ch.toUpperCase() : ch)).join('')
+        + r.pick(['', ' ', '\t']);
+    const key = String(v).trim().toUpperCase();
+    const ctx = where(i, 'effect', v);
+    if (key === 'ALLOW' || key === 'DENY') {
+      await c.grantPermission('f', 'p', 'r', v);
+      assert.strictEqual(sent[0].effect, key, ctx);
+    } else {
+      await assert.rejects(() => c.grantPermission('f', 'p', 'r', v), InvalidRequestError, ctx);
+      assert.strictEqual(sent.length, 0, ctx);
+    }
   }
 });
