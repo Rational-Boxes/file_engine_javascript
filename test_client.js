@@ -133,9 +133,16 @@ async function main() {
   // [4] permissions / ACL
   console.log('[4] Permissions / ACL');
   const af = await admin.touch(ws, 'acl.txt'); await admin.put(af, 'a');
+  const dave = `dave_${suf}`;   // a principal no earlier run granted
+  // READ is granted to everyone (read-by-default), so "dave has r" after a grant
+  // proves nothing; the other letters must start DENIED or the loop cannot fail.
+  // (EXECUTE is left out: parent traversal may grant it — unverified offline.)
+  for (const letter of ['w', 'd', 'm']) {
+    ok((await admin.checkPermission(af, letter, dave, [])) === false, `dave lacks ${letter} before the grant`);
+  }
   for (const letter of ['r', 'w', 'x', 'd', 'm']) {
-    ok(await admin.grantPermission(af, 'dave', letter), `grant ${letter} to dave`);
-    ok(await admin.checkPermission(af, letter, 'dave', []), `dave has ${letter}`);
+    ok(await admin.grantPermission(af, dave, letter), `grant ${letter} to dave`);
+    ok(await admin.checkPermission(af, letter, dave, []), `dave has ${letter}`);
   }
   await admin.grantPermission(af, 'erin', 'r');
   await admin.grantPermission(af, 'erin', 'r', 'deny');
@@ -193,12 +200,11 @@ async function main() {
   await throws(() => admin.get(bogus), NotFoundError, 'get missing -> NotFoundError');
   ok((await admin.exists(bogus)) === false, 'exists false for bogus (no throw)');
   ok((await admin.isDir(bogus)) === false, 'isDir false for bogus (no throw)');
-  try {
-    await admin.stat(bogus);
-  } catch (e) {
-    ok(e.operation === 'stat' && e.uid === bogus && e.transient === false,
-       'NotFoundError carries operation/uid/transient context');
-  }
+  // This was a bare try/catch: had stat() stopped throwing, no check ran at all.
+  let statErr = null;
+  try { await admin.stat(bogus); } catch (e) { statErr = e; }
+  ok(statErr !== null && statErr.operation === 'stat' && statErr.uid === bogus && statErr.transient === false,
+     'NotFoundError carries operation/uid/transient context');
 
   // cleanup (best-effort: removing a non-empty dir is rejected -> throws)
   try { await admin.remove(ws); } catch (e) { if (!(e instanceof FileEngineError)) throw e; }

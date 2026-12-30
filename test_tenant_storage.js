@@ -3,7 +3,7 @@
  * fake transport. Mirrors python_interface/tests/test_tenant_storage.py.
  */
 const assert = require('assert');
-const { FileEngineClient } = require('./dist/fileengine_grpc_client');
+const { FileEngineClient, ServiceUnavailableError } = require('./dist/fileengine_grpc_client');
 
 let passed = 0;
 function test(name, fn) {
@@ -50,7 +50,8 @@ const reply = {
   });
   await test('a failed reply throws', async () => {
     const { c } = client({ success: false, error: 'database unavailable' });
-    await assert.rejects(() => c.getTenantStorage());
+    // Untyped, this passed on ANY rejection — a TypeError from a bug included.
+    await assert.rejects(() => c.getTenantStorage(), (e) => e instanceof ServiceUnavailableError);
   });
   await test('triggerSync is gone', async () => {
     assert.strictEqual(typeof FileEngineClient.prototype.triggerSync, 'undefined');

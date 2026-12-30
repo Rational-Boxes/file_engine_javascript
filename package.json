@@ -6,6 +6,8 @@
   "types": "dist/fileengine_grpc_client.d.ts",
   "scripts": {
     "test": "npm run build && node test_range.js && node test_directory.js && node test_tenant_storage.js && node test_client.js && node test_streaming.js",
+    "test:offline": "npm run build && node --test test/unit.test.js test/fuzz.test.js && node test_range.js && node test_directory.js && node test_tenant_storage.js",
+    "test:mutation": "node scripts/mutation.mjs",
     "build": "tsc",
     "dev": "tsc --watch"
   },

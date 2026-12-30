@@ -49,7 +49,9 @@ async function main() {
 
   const f2 = await c.touch(dir, 'small-chunks.bin');
   await c.putStream(f2, [Buffer.alloc(10000, 7)], 1024);
-  check('an explicit small chunkSize is honoured', (await c.get(f2)).length === 10000);
+  // Round-trip only: the per-message bound itself is asserted offline on the
+  // wire in test/unit.test.js, which a live read-back cannot see.
+  check('an explicit small chunkSize round-trips', (await c.get(f2)).equals(Buffer.alloc(10000, 7)));
 
   console.log('ordinary behaviour');
 
@@ -88,9 +90,12 @@ async function main() {
   let threw = false;
   try {
     // eslint-disable-next-line no-unused-vars
-    for await (const _ of c.getStream('00000000-0000-0000-0000-000000000000')) { /* noop */ }
+    // A random uid, not the all-zeros one: ZERO_UID is the ROOT alias, so it
+    // asked for the root directory's content and not for a missing file, and
+    // the message-regex fallback accepted whatever error that produced.
+    for await (const _ of c.getStream(require('crypto').randomUUID())) { /* noop */ }
   } catch (e) {
-    threw = e instanceof NotFoundError || /not.*(exist|found)/i.test(e.message);
+    threw = e instanceof NotFoundError;
   }
   check('getStream raises for a missing file', threw);
 
