@@ -102,3 +102,37 @@ The `expectedFailure` helper passes only while the assertion fails, and turns re
 
 - `npm test` still needs the live core, so it cannot pass offline. That is unchanged. Use `npm run test:offline` instead.
 - The live parts (test_client.js, test_streaming.js, the test_directory.js live block) were not run.
+
+## Resolved (fix/hardening-findings, 2026-12-30)
+
+| bug | fix |
+|---|---|
+| unknown effect string grants ALLOW (P0) | `fileengine_grpc_client.ts` `coerceEffect`: only allow/deny (trimmed, case-insensitive); anything else throws `InvalidRequestError`, computed before the RPC try so it is never re-wrapped by `raiseRpc` |
+| NaN chunkSize writes an EMPTY version | `fileengine_grpc_client.ts` `putStream`: a non-number or non-finite chunkSize (NaN, ±Infinity) throws `InvalidRequestError` before the stream opens; finite values are floored and clamped to >= 1 as before |
+| offset beyond MAX_SAFE_INTEGER accepted | `fileengine_grpc_client.ts` `validateRange`: offset and length must be `Number.isSafeInteger` |
+| escapeRdn(' ') double-escapes | `directory.ts` `escapeRdn`: leading and trailing escapes are decided on the unescaped value |
+| usersForRole truncated=true with only dangling members left | `directory.ts` `usersForRole`: truncated only when a further member resolves to a new, real uid past the cap |
+
+All five expected-failure markers are now normal tests (the `expectedFailure`
+helper stays for future pins). Note on the effect test: the old pin expected
+`' deny'` to be refused; the agreed rule (shared with the Python client) is
+that allow/deny are trimmed and case-insensitive, so `' deny '` is DENY and
+the test asserts that. Fuzz: the escapeRdn target no longer excludes `' '`,
+the range target no longer skips unsafe integers, putStream draws NaN/±Infinity,
+and a new target checks that every effect other than allow/deny is refused.
+Mutants J01, J02, J06, J13 re-anchored; new J21-J25. **25 killed, 0 survived.**
+
+Counts after: `npm run test:offline` passes: node --test 34 pass / 0 fail
+(unit + fuzz), test_range 15, test_directory 25 (including the live block),
+test_tenant_storage 4 + 4. Fuzz at FUZZ_ITERATIONS=1000, seeds 1 and 99: 8 pass.
+
+Behaviour change for callers: `grantPermission`/`revokePermission` with an
+unknown effect, `putStream` with a NaN/infinite chunkSize, and ranges past
+2**53-1 now throw `InvalidRequestError`. No deploy-config impact.
+
+### Integration run (dev infra up, 2026-12-30)
+
+- Live directory (OpenLDAP :1389): the `[live]` block of test_directory.js ran
+  and passed (read-only, compares with ldapsearch).
+- test_client.js and test_streaming.js need the FileEngine core :50051, which
+  is deliberately stopped. Not run.

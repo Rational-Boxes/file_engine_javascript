@@ -117,7 +117,7 @@ const CASES = [
     tests: [UNIT, FUZZ] },
   { id: 'J24', file: D, desc: "escapeRdn decides the trailing space after escaping the lead",
     find: "  if (trail) s = s.slice(0, -1) + '\\\\ ';\n  if (lead) s = '\\\\' + s;",
-    replace: "  if (lead) s = '\\\\' + s;\n  if (s.endsWith(' ') && s.length > 1) s = s.slice(0, -1) + '\\\\ ';",
+    replace: "  if (lead) s = '\\\\' + s;\n  if (trail || (s.endsWith(' ') && s.length > 1)) s = s.slice(0, -1) + '\\\\ ';",
     tests: [UNIT, FUZZ] },
   { id: 'J25', file: D, desc: 'truncated set before checking the next member resolves',
     find: "      for (const dn of dns) {\n        let found",
