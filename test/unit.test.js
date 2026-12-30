@@ -82,13 +82,19 @@ test('a failed reply rejects with the typed error', async () => {
   await assert.rejects(() => c.putStream('f1', ['x']), (e) => e instanceof WriteUnavailableError);
 });
 
-expectedFailure('a NaN chunkSize does not silently drop the body',
-  'Math.max(1, NaN) is NaN, the split loop runs once with an empty slice and the version is written EMPTY',
-  async () => {
+// Formerly a pinned bug: Math.max(1, NaN) is NaN, so the version was written EMPTY.
+test('a NaN or non-finite chunkSize is refused before anything is sent, never an empty version', async () => {
+  for (const bad of [NaN, Infinity, -Infinity, '4096', null]) {
     const { c, recorded } = uploadClient();
-    await c.putStream('f1', [Buffer.from('important')], NaN);
-    assert.ok(Buffer.concat(recorded.messages.map((m) => m.data || Buffer.alloc(0))).equals(Buffer.from('important')));
-  });
+    await assert.rejects(() => c.putStream('f1', [Buffer.from('important')], bad), InvalidRequestError, String(bad));
+    assert.strictEqual(recorded.messages.length, 0, String(bad));
+    assert.strictEqual(recorded.ended, false, String(bad));
+  }
+  const { c, recorded } = uploadClient();
+  await c.putStream('f1', [Buffer.from('important')], 2.5);   // finite: floored to 2
+  assert.ok(recorded.messages.every((m) => (m.data || Buffer.alloc(0)).length <= 2));
+  assert.ok(Buffer.concat(recorded.messages.map((m) => m.data || Buffer.alloc(0))).equals(Buffer.from('important')));
+});
 
 // ── ACL effect coercion ───────────────────────────────────────────────────
 
@@ -113,15 +119,18 @@ test('deny / DENY / Deny grant a DENY; letters map to names', async () => {
     [['READ', 'DENY'], ['READ', 'DENY'], ['READ', 'DENY'], ['WRITE', 'ALLOW'], ['MANAGE_ACL', 'ALLOW']]);
 });
 
-expectedFailure('an unrecognised effect is refused, not granted as ALLOW',
-  "coerceEffect maps every value other than exactly 'DENY' (case-insensitive) to ALLOW: ' deny', 'denied', 'dney' grant ALLOW",
-  async () => {
-    const { c, recorded } = aclClient();
-    for (const e of [' deny', 'denied', 'dney', '']) {
-      await assert.rejects(() => c.grantPermission('f', 'p', 'r', e), InvalidRequestError);
-    }
-    assert.strictEqual(recorded.requests.length, 0);
-  });
+// Formerly a pinned bug: every value other than exactly 'DENY' became ALLOW.
+test('an unrecognised effect is refused, not granted as ALLOW', async () => {
+  const { c, recorded } = aclClient();
+  for (const e of ['denied', 'dney', '', 'DENY!', 'block', 'no']) {
+    await assert.rejects(() => c.grantPermission('f', 'p', 'r', e), InvalidRequestError, e);
+    await assert.rejects(() => c.revokePermission('f', 'p', 'r', e), InvalidRequestError, e);
+  }
+  assert.strictEqual(recorded.requests.length, 0);
+  await c.grantPermission('f', 'p', 'r', ' deny ');     // trimmed, case-insensitive
+  await c.grantPermission('f', 'p', 'r', '\tAllow');
+  assert.deepStrictEqual(recorded.requests.map((r) => r.effect), ['DENY', 'ALLOW']);
+});
 
 // ── errors.ts ─────────────────────────────────────────────────────────────
 
@@ -268,21 +277,20 @@ test('a bind failure is ServiceUnavailable; other failures OperationError; NoSuc
   assert.strictEqual(log.unbinds, 1, 'unbind runs on failure too');
 });
 
-expectedFailure('escapeRdn of a single space round-trips',
-  "escapeRdn(' ') escapes the leading space, then re-escapes the trailing one, yielding '\\\\\\\\ ' (an escaped BACKSLASH plus an unescaped trailing space)",
-  () => { assert.strictEqual(escapeRdn(' '), '\\ '); });
+test('escapeRdn of a single space round-trips', () => {
+  assert.strictEqual(escapeRdn(' '), '\\ ');
+  assert.strictEqual(escapeRdn('  '), '\\ \\ ');
+  assert.strictEqual(escapeRdn(' a '), '\\ a\\ ');
+  assert.strictEqual(escapeRdn('#'), '\\#');
+});
 
-expectedFailure('exactly `limit` people plus a dangling member is not reported truncated',
-  'usersForRole sets truncated as soon as `limit` uids are collected and ANY member DN remains, even a dangling one that would be skipped (same in the Python client)',
-  async () => {
-    const { d } = fakeFactory();
-    assert.deepStrictEqual(await d.usersForRole('users', 'acme', 5),
-      { users: ['p0', 'p1', 'p2', 'p3', 'p4'], truncated: false });
-  });
+test('exactly `limit` people plus a dangling member is not reported truncated', async () => {
+  const { d } = fakeFactory();
+  assert.deepStrictEqual(await d.usersForRole('users', 'acme', 5),
+    { users: ['p0', 'p1', 'p2', 'p3', 'p4'], truncated: false });
+});
 
-expectedFailure('an offset beyond Number.MAX_SAFE_INTEGER is an invalid request',
-  'validateRange accepts any Number.isInteger value >= 0, so 2**64 passes and is sent to an int64 field it cannot represent exactly (the Python client has the same gap at 2**63)',
-  async () => {
+test('an offset beyond Number.MAX_SAFE_INTEGER is an invalid request', async () => {
     const calls = [];
     const c = Object.create(FileEngineClient.prototype);
     c.client = { GetFile(req, _md, cb) { calls.push(req); cb(null, { success: true, data: Buffer.alloc(0) }); } };
@@ -292,7 +300,7 @@ expectedFailure('an offset beyond Number.MAX_SAFE_INTEGER is an invalid request'
       await assert.rejects(() => c.get('f', 0, { offset }), InvalidRequestError);
     }
     assert.strictEqual(calls.length, 0);
-  });
+});
 
 test('a bind DN under the user base is still not a person', () => {
   const { isPersonDn } = require('../dist/directory');
