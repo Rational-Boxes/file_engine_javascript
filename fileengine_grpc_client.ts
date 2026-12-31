@@ -1037,40 +1037,35 @@ export class FileEngineClient {
   }
 
   // ------------------------------- roles ------------------------------- //
-  async createRole(role: string): Promise<boolean> {
+  // Role WRITES. Membership lives in the directory (LDAP), written through
+  // ldap_manager's /v1/admin/roles API or the bridge's /v1/roles routes. The
+  // core refuses these four with FAILED_PRECONDITION unless it runs with
+  // FILEENGINE_ROLE_TABLE_WRITES=true (directory-less test deployments only):
+  // its role table is not where membership is read from, so a write there
+  // would answer success and change nothing. Each resolves true or throws.
+  private async roleWrite(rpc: string, operation: string, request: object): Promise<boolean> {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let r: any;
-    try { r = await this.call('CreateRole', { role, auth: this.auth() }); }
-    catch (e) { raiseRpc(e as grpc.ServiceError, 'createRole'); }
-    checkResponse(r, 'createRole');
+    try { r = await this.call(rpc, { ...request, auth: this.auth() }); }
+    catch (e) { raiseRpc(e as grpc.ServiceError, operation); }
+    checkResponse(r, operation);
     return true;
   }
 
-  async deleteRole(role: string): Promise<boolean> {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let r: any;
-    try { r = await this.call('DeleteRole', { role, auth: this.auth() }); }
-    catch (e) { raiseRpc(e as grpc.ServiceError, 'deleteRole'); }
-    checkResponse(r, 'deleteRole');
-    return true;
+  createRole(role: string): Promise<boolean> {
+    return this.roleWrite('CreateRole', 'createRole', { role });
   }
 
-  async assignUserToRole(targetUser: string, role: string): Promise<boolean> {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let r: any;
-    try { r = await this.call('AssignUserToRole', { user: targetUser, role, auth: this.auth() }); }
-    catch (e) { raiseRpc(e as grpc.ServiceError, 'assignUserToRole'); }
-    checkResponse(r, 'assignUserToRole');
-    return true;
+  deleteRole(role: string): Promise<boolean> {
+    return this.roleWrite('DeleteRole', 'deleteRole', { role });
   }
 
-  async removeUserFromRole(targetUser: string, role: string): Promise<boolean> {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let r: any;
-    try { r = await this.call('RemoveUserFromRole', { user: targetUser, role, auth: this.auth() }); }
-    catch (e) { raiseRpc(e as grpc.ServiceError, 'removeUserFromRole'); }
-    checkResponse(r, 'removeUserFromRole');
-    return true;
+  assignUserToRole(targetUser: string, role: string): Promise<boolean> {
+    return this.roleWrite('AssignUserToRole', 'assignUserToRole', { user: targetUser, role });
+  }
+
+  removeUserFromRole(targetUser: string, role: string): Promise<boolean> {
+    return this.roleWrite('RemoveUserFromRole', 'removeUserFromRole', { user: targetUser, role });
   }
 
   // Role READS come from the directory, which holds membership; the core's

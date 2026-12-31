@@ -176,18 +176,26 @@ async function main() {
   ok((await admin.checkPermission(cf, 'r', 'ivy', [], { department: 'engineering', status: 'quarantined' })) === false, 'matching DENY claim overrides ALLOW');
 
   // [5] roles
+  // Membership lives in the directory: the core refuses role-table writes
+  // (FAILED_PRECONDITION) rather than answer success for a change nothing reads.
   console.log('[5] Role management');
   const role = `editors_${suf}`;
-  ok(await admin.createRole(role), 'createRole');
-  ok((await admin.getAllRoles()).includes(role), 'getAllRoles shows role');
-  ok(await admin.assignUserToRole('carol', role), 'assignUserToRole');
-  ok((await admin.getRolesForUser('carol')).includes(role), 'getRolesForUser');
-  ok((await admin.getUsersForRole(role)).includes('carol'), 'getUsersForRole');
+  for (const [name, fn] of [
+    ['createRole', () => admin.createRole(role)],
+    ['assignUserToRole', () => admin.assignUserToRole('carol', role)],
+    ['removeUserFromRole', () => admin.removeUserFromRole('carol', role)],
+    ['deleteRole', () => admin.deleteRole(role)],
+  ]) {
+    try { await fn(); ok(false, `${name} refused (no throw)`); }
+    catch (e) {
+      ok(e instanceof FileEngineError && /managed in the directory/.test(e.message),
+         `${name} refused: membership is managed in the directory`);
+    }
+  }
+  ok(!(await admin.getAllRoles()).includes(role), 'no role was created');
+  // The real path: roles travel on the request, as the doors attach them.
   ok(await admin.grantPermission(af, `role:${role}`, 'r'), 'grant READ to role');
   ok(await admin.checkPermission(af, 'r', 'carol', [role]), 'carol(role) has READ');
-  ok(await admin.removeUserFromRole('carol', role), 'removeUserFromRole');
-  ok(!(await admin.getRolesForUser('carol')).includes(role), 'remove took effect');
-  ok(await admin.deleteRole(role), 'deleteRole');
 
   // [6] diagnostics
   console.log('[6] Diagnostics');
