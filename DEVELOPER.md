@@ -160,6 +160,13 @@ the live version's metadata.
 `getUsersForRole(role)` → `string[]`, `getAllRoles()` → `string[]`. All require
 `system_admin`.
 
+Role membership lives in the directory (LDAP). Write it through ldap_manager's
+`/v1/admin/roles` API or the bridge's `/v1/roles` routes. The four write methods
+here change the core's role table, which nothing reads membership from, so the
+core refuses them (`FAILED_PRECONDITION`, "role membership is managed in the
+directory") unless it runs with `FILEENGINE_ROLE_TABLE_WRITES=true`, which only a
+directory-less test deployment should set.
+
 ### Administrative
 `getStorageUsage()` → `StorageUsage | null` (the node's cache disk, shared by every tenant), `getTenantStorage()` → `TenantStorage` (the tenant's own content: `active`, `deleted`, `renditions`). `triggerSync()` was removed: the server never acted on it.
 
